@@ -23,7 +23,7 @@
 
 
 exports.repo = "hugo529100/hfs-Plugins-Repair"
-exports.version = 2.43
+exports.version = 2.54
 exports.apiRequired = 12.7
 exports.description = 'Analyze and repair the installed plugin library: three-way check between online catalog, plugin folders and config.yaml, seamless config migration, safe folder renames, plugin.js repo fixes and trash-based deletion.'
 exports.preview = []
@@ -3109,19 +3109,49 @@ exports.init = async api => {
         let mgr
         try { mgr = api.require('./plugins') } catch { return }
         if (!mgr?.isPluginRunning || !mgr?.getPluginInfo) return
+        const sleep = ms => new Promise(r => setTimeout(r, ms))
         const enabled = () => liveEnableList()
+        const findRepo = repo => {
+            try { return mgr.findPluginByRepo(repo) } catch { return null }
+        }
+        const getInfo = id => {
+            try { return mgr.getPluginInfo(id) } catch { return null }
+        }
+        const attemptedDownload = new Set()
 
-        async function ensureDependency(repo, version, seen = new Set()) {
+        async function downloadDependency(repo) {
+            if (attemptedDownload.has(repo)) return null
+            attemptedDownload.add(repo)
+            let gh
+            try { gh = api.require('./github') } catch { return null }
+            if (!gh?.downloadPlugin) return null
+            try {
+                api.log(`Plugins Repair: downloading missing dependency ${repo}`)
+                const folder = await gh.downloadPlugin(repo, {})
+                api.log(`Plugins Repair: dependency ${repo} downloaded as ${folder || '?'}`)
+                return folder
+            } catch (e) {
+                api.log(`Plugins Repair: dependency ${repo} download failed: ${e?.message || e}`)
+                return null
+            }
+        }
+
+        async function ensureDependency(repo, version, restart = false, seen = new Set()) {
             if (!repo || seen.has(repo)) return false
             seen.add(repo)
-            let p
-            try { p = mgr.findPluginByRepo(repo) } catch { return false }
+            let p = findRepo(repo)
+            if (!p?.id) {
+                await downloadDependency(repo)
+                for (let i = 0; i < 30 && !p?.id; i++) {
+                    await sleep(200)
+                    p = findRepo(repo)
+                }
+            }
             if (!p?.id) return false
             const id = p.id
-            let info
-            try { info = mgr.getPluginInfo(id) } catch { info = null }
+            const info = getInfo(id)
             for (const nested of Array.isArray(info?.depend) ? info.depend : []) {
-                if (!await ensureDependency(nested.repo, nested.version, seen)) return false
+                if (!await ensureDependency(nested.repo, nested.version, false, seen)) return false
             }
             if (!enabled().includes(id)) {
                 try { mgr.enablePlugin(id, true) } catch (e) {
@@ -3129,18 +3159,25 @@ exports.init = async api => {
                     return false
                 }
             }
-            
-            
-            
-            try {
-                api.log(`Plugins Repair: restarting dependency ${id} for ${repo}`)
-                if (mgr.isPluginRunning(id)) await mgr.stopPlugin(id)
-                await mgr.startPlugin(id)
-            } catch (e) {
-                api.log(`Plugins Repair: dependency ${id} failed to restart: ${e?.message || e}`)
-                return false
+            if (!mgr.isPluginRunning(id)) {
+                try { await mgr.startPlugin(id) } catch (e) {
+                    api.log(`Plugins Repair: dependency ${id} failed to start: ${e?.message || e}`)
+                }
+                if (!mgr.isPluginRunning(id)) return false
             }
-            const now = mgr.getPluginInfo(id)
+            if (restart) {
+                try {
+                    api.log(`Plugins Repair: restarting dependency ${id} for ${repo}`)
+                    await mgr.stopPlugin(id)
+                    for (let i = 0; i < 30 && !getInfo(id); i++) await sleep(100)
+                    try { mgr.enablePlugin(id, true) } catch {}
+                    await mgr.startPlugin(id)
+                } catch (e) {
+                    api.log(`Plugins Repair: dependency ${id} failed to restart: ${e?.message || e}`)
+                    return false
+                }
+            }
+            const now = getInfo(id)
             if (version != null && Number(now?.version) < Number(version)) {
                 api.log(`Plugins Repair: dependency ${id} is v${now?.version}, required v${version}`)
                 return false
@@ -3150,8 +3187,7 @@ exports.init = async api => {
 
         for (const id of enabled()) {
             if (id === PLUGIN_ID) continue
-            let info
-            try { info = mgr.getPluginInfo(id) } catch { continue }
+            const info = getInfo(id)
             if (!info || mgr.isPluginRunning(id)) continue
             if (!/missing dependencies/i.test(String(info.error || ''))) continue
             const deps = Array.isArray(info.depend) ? info.depend : []
@@ -3163,7 +3199,18 @@ exports.init = async api => {
             if (!ready) continue
             try {
                 await mgr.startPlugin(id)
-                api.log(`Plugins Repair: retried ${id} after its dependencies started`)
+                api.log(`Plugins Repair: retried ${id} after its dependencies were prepared`)
+                continue
+            } catch (e) {
+                api.log(`Plugins Repair: ${id} still failed after dependencies were prepared: ${e?.message || e}`)
+            }
+            for (const dep of deps) {
+                if (!await ensureDependency(dep.repo, dep.version, true)) { ready = false; break }
+            }
+            if (!ready) continue
+            try {
+                await mgr.startPlugin(id)
+                api.log(`Plugins Repair: retried ${id} after restarting its dependencies`)
             } catch (e) {
                 api.log(`Plugins Repair: retry failed for ${id}: ${e?.message || e}`)
             }
