@@ -455,7 +455,6 @@
         if (!state.sidebarEntry) return
         const active = !!state.fullPage && location.hash.includes('/plugins/installed')
         state.sidebarEntry.dataset.active = active ? '1' : '0'
-        if (active && state.sidebarPlugins) state.sidebarPlugins.classList.remove('Mui-selected')
     }
 
     function navigateToRepairPage() {

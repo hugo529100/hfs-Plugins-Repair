@@ -2,6 +2,30 @@
 
 
 .repair-native-error-hidden { display: none !important; }
+body.repair-full-page .repair-native-plugins-link,
+body.repair-full-page .repair-native-plugins-link.Mui-selected,
+body.repair-full-page .repair-native-plugins-link * {
+    background-color: transparent !important;
+    background-image: none !important;
+    color: inherit !important;
+    text-decoration: none !important;
+    text-decoration-line: none !important;
+    border-bottom: 0 !important;
+    box-shadow: none !important;
+    outline: none !important;
+}
+body.repair-full-page .repair-native-plugins-link.Mui-selected .MuiListItemIcon-root,
+body.repair-full-page .repair-native-plugins-link.Mui-selected .MuiListItemText-primary {
+    color: inherit !important;
+    font-weight: inherit !important;
+}
+body.repair-full-page .repair-native-plugins-link::before,
+body.repair-full-page .repair-native-plugins-link::after,
+body.repair-full-page .repair-native-plugins-link *::before,
+body.repair-full-page .repair-native-plugins-link *::after {
+    content: none !important;
+    display: none !important;
+}
 #repair-panel.repair-panel {
     --rp-bg: #fbfcfe;    --rp-panel: #ffffff;
     --rp-raised: #f2f5f9;
