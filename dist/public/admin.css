@@ -2,6 +2,8 @@
 
 
 .repair-native-error-hidden { display: none !important; }
+#repair-panel .repair-repo-link { color: inherit; text-decoration: none; }
+#repair-panel .repair-repo-link:hover code { text-decoration: underline; }
 body.repair-full-page .repair-native-plugins-link,
 body.repair-full-page .repair-native-plugins-link.Mui-selected,
 body.repair-full-page .repair-native-plugins-link * {

@@ -56,6 +56,12 @@
     const $ = (sel, root) => (root || document).querySelector(sel)
     const $$ = (sel, root) => [...(root || document).querySelectorAll(sel)]
     const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+    const repoLink = repo => {
+        const r = String(repo || '').trim()
+        if (!/^[^/\s]+\/[^/\s]+$/.test(r)) return `<code>${esc(r || '—')}</code>`
+        const url = 'https://github.com/' + r.split('/').map(encodeURIComponent).join('/')
+        return `<a class="repair-repo-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="Open ${esc(r)} on GitHub"><code>${esc(r)}</code></a>`
+    }
     const fmtTime = t => {
         const d = new Date(t)
         const p = n => String(n).padStart(2, '0')
@@ -629,6 +635,7 @@
     <button class="repair-btn" data-act="deep" title="Sync the online catalog, then verify every repository and version against GitHub">Deep check</button>
     <button class="repair-btn repair-ghost" data-act="undo" title="Restore renames, settings and deletions from the previous batch">Undo last batch</button>
     <button class="repair-btn repair-primary" data-act="apply">Apply selected</button>
+    <button class="repair-btn" data-act="fill-defaults" title="Add declared default settings that are missing from config.yaml; existing values and enabled plugins are untouched">Fill settings</button>
     <button class="repair-btn repair-fullscreen-btn" data-act="fullscreen" title="Enter fullscreen" aria-label="Fullscreen">Fullscreen</button>
   </div>
 </div>
@@ -737,6 +744,7 @@
                 renderStats()
                 renderFilters()
                 renderList()
+                if (isPortraitMobile()) setMobileView('results')
                 return
             }
             const mobileTab = ev.target.closest('.repair-mobile-tab[data-mobile-view]')
@@ -960,6 +968,7 @@
         if (state.busy && act !== 'clear-log' && act !== 'copy-log') return
         if (act === 'scan') return scan(false)
         if (act === 'deep') return state.deepActive ? abortDeep() : deepCheck()
+        if (act === 'fill-defaults') return fillDefaults()
         if (act === 'apply') return applySelected()
         if (act === 'undo') return undoBatch()
         if (act === 'fullscreen') return toggleRepairFullscreen()
@@ -1361,8 +1370,20 @@
         }
     }
 
-    async function deepCheck() {
+    async function deepCheck(skipConfirm = false) {
         if (state.busy || state.deepActive) return
+        if (!skipConfirm) {
+            const ok = await confirmDialog({
+                title: 'Deep check with GitHub',
+                lines: [
+                    'Deep check will access GitHub to verify repositories and download plugin.js versions for comparison.',
+                    'It uses the isolated online snapshot and does not overwrite the shared catalog.',
+                    'The scan may take a while, and the Deep check button becomes Abort while it runs.',
+                ],
+                confirmText: 'Access GitHub',
+            })
+            if (!ok) return
+        }
         state.deepActive = true
         state.deepAbortRequested = false
         updateDeepButton()
@@ -1455,7 +1476,7 @@
                 restoreLog(saved.preLog || [])
                 state.activeOp = saved
                 pushLocal('info', 'Deep check was interrupted by a page refresh; resuming the online sync…')
-                await deepCheck()
+                await deepCheck(true)
                 return
             }
             if (!saved.id) { clearRememberedJob(); return }
@@ -1607,8 +1628,10 @@
         if (!state.report) return
         const list = visibleItems()
         const selectable = it => (it.fixes || []).some(f => !(f.type === 'update' && f.force))
+        const published = it => !it.tags?.includes('not-published')
         const candidates = list.filter(it =>
-            (state.decisions[it.id] || it.decision) !== 'ignore'
+            published(it)
+            && (state.decisions[it.id] || it.decision) !== 'ignore'
             && (state.forceOnline.has(it.id) || selectable(it)))
         if (!candidates.length) {
             toast(`No selectable items in ${filterName(state.filter)}`, 'warn')
@@ -1661,6 +1684,53 @@
         if (!state.report) return []
         const map = new Map(allItems().map(i => [i.id, i]))
         return [...state.selected].map(id => map.get(id)).filter(Boolean)
+    }
+
+    function missingSettingsCount() {
+        if (!state.report) return 0
+        return state.report.items.filter(it => {
+            const dec = state.decisions[it.id] || it.decision || 'fix'
+            if (dec === 'ignore' || it.tags?.includes('not-published')) return false
+            return (it.fixes || []).some(f => f.type === 'config-defaults')
+        }).length
+    }
+
+    function updateFillButton() {
+        const btn = $('[data-act="fill-defaults"]', state.panel || document)
+        if (!btn) return
+        const n = missingSettingsCount()
+        btn.textContent = n ? `Fill settings (${n})` : 'Fill settings'
+        btn.disabled = state.busy || !n
+    }
+
+    async function fillDefaults() {
+        const n = missingSettingsCount()
+        if (!n) { toast('No missing settings', 'warn'); return }
+        const ok = await confirmDialog({
+            title: 'Fill missing settings',
+            lines: [
+                `Add declared default settings for ${n} plugin(s) to config.yaml.`,
+                'Existing values are never overwritten.',
+                'Enabled/running plugins are not stopped, disabled or reloaded.',
+            ],
+            confirmText: 'Fill settings',
+        })
+        if (!ok) return
+        setBusy(true, 'Filling settings…')
+        clearLog()
+        pushLocal('info', `Adding missing settings for ${n} plugin(s)…`)
+        try {
+            const r = await rest('pluginsRepair_fillDefaults', {}, { timeout: 120000 })
+            pushLocal('ok', `Added ${r.added} setting(s) to ${r.plugins} plugin(s)${r.backup ? ' · backup ' + String(r.backup).split(/[\\/]/).pop() : ''}`)
+            toast(`Added ${r.added} missing setting(s)`, 'ok')
+            setBusy(false)
+            await scan(false, true)
+        } catch (e) {
+            pushLocal('error', 'Fill settings failed: ' + e.message)
+            toast('Fill settings failed: ' + e.message, 'error')
+        } finally {
+            setBusy(false)
+        }
     }
 
     async function applySelected() {
@@ -1766,6 +1836,7 @@
         renderFilters()
         renderList()
         updateFoot()
+        updateFillButton()
         fitPanel()
     }
 
@@ -1779,11 +1850,11 @@
         const chips = [
             ['all', 'Total', filterCount('all'), ''],
             ['healthy', 'Healthy', filterCount('healthy'), 'ok'],
+            ['not-found', 'Not published', filterCount('not-found'), 'dim'],
             ['need-fix', 'Needs fix', filterCount('need-fix'), 'warn'],
             ['update', 'Update', filterCount('update'), 'accent'],
             ['unhealthy', 'Unhealthy', filterCount('unhealthy'), 'bad'],
             ['attention', 'Attention', filterCount('attention'), 'dim'],
-            ['not-found', 'Not published', filterCount('not-found'), 'dim'],
             ['suspect', 'Suspect', filterCount('suspect'), 'dim'],
             ['ignored', 'Ignored', filterCount('ignored'), 'dim'],
             ['orphans', 'Orphan settings', filterCount('orphans'), 'dim'],
@@ -1872,7 +1943,7 @@
         const isOrphan = !!it.kind
         const notPublished = (it.tags || []).includes('not-published')
         const fixes = it.fixes || []
-        const normalFixes = fixes.filter(f => !(f.type === 'update' && f.force))
+        const normalFixes = fixes.filter(f => !(f.type === 'update' && f.force) && f.type !== 'config-defaults')
         const forceFix = fixes.find(f => f.type === 'update' && f.force)
         const forceSelected = state.forceOnline.has(it.id)
         const renameFix = fixes.find(f => f.type === 'rename')
@@ -1883,8 +1954,8 @@
         const notesList = Array.isArray(it.notes) ? it.notes : (it.notes ? [it.notes] : [])
         const notes = notesList.map(n => `<div class="repair-note">• ${esc(n)}</div>`).join('')
         const repoLine = repoFix
-            ? `<div class="repair-kv"><span>repo</span><div><code>${esc(repoFix.before)}</code> <i>→</i> <code>${esc(repoFix.after)}</code></div></div>`
-            : `<div class="repair-kv"><span>repo</span><div><code>${esc(it.repo || '—')}</code></div></div>`
+            ? `<div class="repair-kv"><span>repo</span><div>${repoLink(repoFix.before)} <i>→</i> ${repoLink(repoFix.after)}</div></div>`
+            : `<div class="repair-kv"><span>repo</span><div>${repoLink(it.repo || it.target?.repo)}</div></div>`
         const renameLine = renameFix
             ? `<div class="repair-kv"><span>folder</span><div><code>${esc(renameFix.before)}</code> <i>→</i> <code>${esc(renameFix.after)}</code> ${renameFix.optional ? chip('case only', 'tag-dim') : ''} ${renameFix.requiresStop ? chip('needs stop', 'tag-warn') : ''}</div></div>`
             : ''
@@ -1911,9 +1982,9 @@
             ? diffHtml(it.config.preview)
             : ''
         return `
-<article class="repair-card sev-${sev} ${picked ? 'picked' : ''} ${decision === 'ignore' ? 'ignored' : ''}" data-id="${esc(it.id)}">
+<article class="repair-card sev-${sev} ${picked ? 'picked' : ''} ${decision === 'ignore' ? 'ignored' : ''} ${notPublished ? 'not-published' : ''}" data-id="${esc(it.id)}">
   <div class="repair-card-head">
-    <input type="checkbox" class="repair-pick" data-pick="${esc(it.id)}" ${picked ? 'checked' : ''}>
+    <input type="checkbox" class="repair-pick" data-pick="${esc(it.id)}" ${notPublished ? 'disabled title="Unpublished plugins cannot be selected"' : (picked ? 'checked' : '')}>
     <span class="repair-sev sev-${notPublished ? 'dim' : sev}">${notPublished ? 'Not published' : (SEV_LABEL[sev] || sev)}</span>
     <code class="repair-folder">${esc(it.folder || it.key || it.id)}</code>
     ${target ? `<span class="repair-arrow">→</span><code class="repair-target">${esc(target)}</code>` : ''}
@@ -1930,13 +2001,18 @@
     ${preview ? `<div class="repair-fold" data-fold="1">Before / after preview <span>▾</span></div>${preview}` : ''}
   </div>
   <div class="repair-card-foot">
-    <div class="repair-decide">
+    ${notPublished
+      ? `<div class="repair-decide">
+      <button class="repair-decide-btn ${decision === 'delete' ? 'on-delete' : ''}" data-decision="delete" data-id="${esc(it.id)}">Delete</button>
+    </div>
+    <div class="repair-card-hint">Unpublished plugin — no fix, delete only</div>`
+      : `<div class="repair-decide">
       <button class="repair-decide-btn ${decision === 'fix' && picked ? 'on-fix' : ''}" data-decision="fix" data-id="${esc(it.id)}" ${decision === 'ignore' || normalFixes.length ? '' : 'disabled'}>${decision === 'ignore' ? 'Undo ignore' : normalFixes.some(f => f.reinstall) ? 'Reinstall' : normalFixes.some(f => f.type === 'update') ? 'Update' : `Fix${normalFixes.length ? ` (${normalFixes.length})` : ''}`}</button>
       ${forceFix ? `<button class="repair-decide-btn ${forceSelected ? 'on-force' : ''}" data-force-online="${esc(it.id)}" title="Replace local v${esc(it.version ?? '?')} with online v${esc(it.online?.version ?? '?')} after a backup">Use online</button>` : ''}
       <button class="repair-decide-btn ${decision === 'ignore' ? 'on-ignore' : ''}" data-decision="ignore" data-id="${esc(it.id)}">Ignore</button>
       ${isOrphan ? '' : `<button class="repair-decide-btn ${decision === 'delete' ? 'on-delete' : ''}" data-decision="delete" data-id="${esc(it.id)}">Delete</button>`}
     </div>
-    <div class="repair-card-hint">${decision === 'delete' ? 'Folder moves to storage/trash and can be undone' : decision === 'ignore' ? 'Ignored — Undo ignore to restore, then Rescan' : fixSummary(it)}</div>
+    <div class="repair-card-hint">${decision === 'delete' ? 'Folder moves to storage/trash and can be undone' : decision === 'ignore' ? 'Ignored — Undo ignore to restore, then Rescan' : fixSummary(it)}</div>`}
   </div>
 </article>`
     }
@@ -2179,6 +2255,7 @@
             if (b.dataset.act === 'deep' && state.deepActive) { b.disabled = false; continue }
             b.disabled = busy
         }
+        updateFillButton()
         updateDeepButton()
     }
 

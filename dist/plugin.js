@@ -23,7 +23,7 @@
 
 
 exports.repo = "hugo529100/hfs-Plugins-Repair"
-exports.version = 2.57
+exports.version = 2.69
 exports.apiRequired = 12.7
 exports.description = 'Analyze and repair the installed plugin library: three-way check between online catalog, plugin folders and config.yaml, seamless config migration, safe folder renames, plugin.js repo fixes and trash-based deletion.'
 exports.preview = []
@@ -347,6 +347,28 @@ exports.init = async api => {
                     const entry = sec.entries.find(e => e.key === key)
                     if (!entry) continue
                     removeRange(lines, entry.line, trimSectionTail(lines, entry.line, entry.endLine))
+                }
+            } else if (op.type === 'addConfigDefaults') {
+                const keys = (op.keys || []).filter(k => k && k.key)
+                if (!keys.length) continue
+                const sec = plugins.sections.find(s => s.key === op.section)
+                if (sec) {
+                    const have = new Set(sec.entries.map(e => e.key))
+                    const add = keys.filter(k => !have.has(k.key))
+                    if (!add.length) continue
+                    if (!sec.entries.length && /^null\s*(#.*)?$/.test(String(sec.value).trim()))
+                        lines[sec.keyLine] = lines[sec.keyLine].replace(/\s*:.*$/, ':')
+                    const list = inserted.get(sec.endLine) || []
+                    for (const k of add) list.push(`    ${quoteKey(k.key)}: ${yamlDefault(k.value)}`)
+                    inserted.set(sec.endLine, list)
+                    notes.push(`added ${add.length} default key(s) to ${op.section}`)
+                } else {
+                    const block = [`  ${quoteKey(op.section)}:`]
+                    for (const k of keys) block.push(`    ${quoteKey(k.key)}: ${yamlDefault(k.value)}`)
+                    const list = inserted.get(plugins.end) || []
+                    list.push(...block)
+                    inserted.set(plugins.end, list)
+                    notes.push(`created ${op.section} with ${keys.length} default key(s)`)
                 }
             } else if (op.type === 'renameEnable') {
                 const en = parseDoc(lines.join('\n')).enable
@@ -1117,6 +1139,40 @@ exports.init = async api => {
     
     
     const declaredKeysCache = new Map()
+    const declaredFieldsCache = new Map()
+    function pluginDeclaredFields(folder) {
+        const file = path.join(PLUGINS_ROOT, folder, 'plugin.js')
+        let mtime = 0
+        try { mtime = fs.statSync(file).mtimeMs } catch { return null }
+        const cached = declaredFieldsCache.get(folder)
+        if (cached && cached.mtime === mtime) return cached.fields
+        let fields = null
+        try {
+            try { delete require.cache[require.resolve(file)] } catch {}
+            const mod = require(file)
+            const def = mod?.config
+            const schema = typeof def === 'function' ? def({}) : def
+            if (schema && typeof schema === 'object') {
+                fields = Object.entries(schema).map(([key, field]) => ({
+                    key,
+                    hasDefault: !!field && typeof field === 'object'
+                        && Object.prototype.hasOwnProperty.call(field, 'defaultValue'),
+                    defaultValue: field && typeof field === 'object' ? field.defaultValue : undefined,
+                }))
+            }
+        } catch {}
+        declaredFieldsCache.set(folder, { mtime, fields })
+        return fields
+    }
+
+    function yamlDefault(value) {
+        if (value === undefined || typeof value === 'function') return null
+        if (value === null) return 'null'
+        if (typeof value === 'string') return JSON.stringify(value)
+        if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+        try { return JSON.stringify(value) } catch { return null }
+    }
+
     function pluginDeclaredKeys(folder) {
         const file = path.join(PLUGINS_ROOT, folder, 'plugin.js')
         let mtime = 0
@@ -1160,6 +1216,13 @@ exports.init = async api => {
         return m[1].split('.').map(Number)
     }
     function compareVersion(a, b) {
+        const simple = /^\d+(?:\.\d+)?$/
+        const as = String(a ?? '').trim().replace(/^v/i, '')
+        const bs = String(b ?? '').trim().replace(/^v/i, '')
+        if (simple.test(as) && simple.test(bs)) {
+            const x = Number(as), y = Number(bs)
+            if (Number.isFinite(x) && Number.isFinite(y)) return x === y ? 0 : x < y ? -1 : 1
+        }
         const A = numericVersion(a), B = numericVersion(b)
         if (!A || !B) return null
         const n = Math.max(A.length, B.length)
@@ -1557,7 +1620,35 @@ exports.init = async api => {
             }
         }
 
-        
+        if (cfg) {
+            const declared = pluginDeclaredFields(folder)
+            if (declared?.length) {
+                const secKey = item.config.masterKey || item.config.key || item.config.targetKey || folder
+                const section = cfg.sections.find(s => s.key === secKey)
+                const existing = new Set(section?.entries?.map(e => e.key) || [])
+                const missing = []
+                for (const f of declared) {
+                    if (existing.has(f.key) || !f.hasDefault) continue
+                    if (yamlDefault(f.defaultValue) == null) continue
+                    missing.push({ key: f.key, value: f.defaultValue })
+                }
+                if (missing.length) {
+                    item.tags.push('config-missing')
+                    item.notes.push(`config.yaml is missing ${missing.length} declared setting(s): ${missing.map(m => m.key).join(', ')}`)
+                    item.fixes.push({
+                        type: 'config-defaults',
+                        auto: false,
+                        label: `Add ${missing.length} missing setting(s)`,
+                        before: `${existing.size} key(s)`,
+                        after: `${existing.size + missing.length} key(s)`,
+                        section: secKey,
+                        keys: missing,
+                        detail: `Add declared default values to plugins_config.${secKey} without changing existing settings`,
+                    })
+                }
+            }
+        }
+
         if (cfg?.enable) {
             const entries = cfg.enable.items.filter(i => i.value === folder || i.value.toLowerCase() === folder.toLowerCase())
             item.enable.entries = entries.map(i => i.value)
@@ -1596,6 +1687,7 @@ exports.init = async api => {
         if (item.tags.includes('online-ambiguous')) return 'suspect'
         if (item.tags.includes('settings-conflict')) return 'suspect'
         if (item.fixes.some(f => f.type === 'config')) return 'need-fix'
+        if (item.fixes.some(f => f.type === 'config-defaults')) return 'need-fix'
         if (item.tags.includes('repo-name-mismatch')) return 'need-fix'
         if (item.fixes.some(f => f.type === 'rename' && !f.optional)) return 'need-fix'
         if (item.fixes.some(f => f.type === 'enable')) return 'need-fix'
@@ -2249,6 +2341,10 @@ exports.init = async api => {
             const item = byId.get(action.id)
             if (!item) { jobLog(job, 'warn', `Skip ${action.id}: scan result changed`); continue }
             const dec = action.decision || item.decision || 'fix'
+            if (item.tags?.includes('not-published') && dec !== 'delete') {
+                jobLog(job, 'dim', `Skip ${item.folder}: unpublished plugin (delete only)`)
+                continue
+            }
             const forceOnline = !!action.forceOnline
             if (dec === 'ignore') continue
             if (dec === 'delete' && item.folder === PLUGIN_ID) {
@@ -2276,6 +2372,7 @@ exports.init = async api => {
             const cfgFix = (!repoOnly && cfgFixAll && (allowRename || cfgFixAll.ops.to === item.folder))
                 ? cfgFixAll : null
             const repoFixAll = item.fixes.find(f => f.type === 'repo') || null
+            const defaultsFix = null
             const sameRepoName = repoFixAll
                 && splitRepo(repoFixAll.before).name.toLowerCase() === splitRepo(repoFixAll.after).name.toLowerCase()
             const repoFix = repoFixAll && (!ownerOnly || sameRepoName) ? repoFixAll : null
@@ -2291,6 +2388,7 @@ exports.init = async api => {
                     ? (item.fixes.find(f => f.type === 'update' && (!f.force || forceOnline)) || null) : null,
                 rename: !repoOnly && allowRename ? (item.fixes.find(f => f.type === 'rename') || null) : null,
                 cfgFix,
+                defaultsFix,
                 enableFix: !repoOnly ? (item.fixes.find(f => f.type === 'enable') || null) : null,
                 wasRunning: runningIds.has(item.folder),
                 wasEnabled: !!item.wasEnabled,
@@ -2476,7 +2574,10 @@ exports.init = async api => {
                 }
                 mustHave.push(to)
             }
-            for (const e of p.item.enable.entries || []) {
+            if (p.defaultsFix) {
+                configOps.push({ type: 'addConfigDefaults', section: to, keys: p.defaultsFix.keys })
+                mustHave.push(to)
+            }            for (const e of p.item.enable.entries || []) {
                 if (e === to) continue
                 configOps.push({ type: 'renameEnable', from: e, to })
                 enableRename[e] = to
@@ -2804,6 +2905,35 @@ exports.init = async api => {
             job.result = report
         })
         return { ok: true, jobId: job.id }
+    }
+
+    async function restFillDefaults(params, ctx) {
+        assertAdmin(ctx)
+        const report = await buildReport({ deep: false, runningIds: [] })
+        const ops = []
+        const mustHave = []
+        const details = []
+        let added = 0
+        for (const item of report.items) {
+            if ((item.decision || 'fix') === 'ignore') continue
+            if (item.tags?.includes('not-published')) continue
+            const fix = item.fixes?.find(f => f.type === 'config-defaults')
+            if (!fix?.keys?.length) continue
+            const section = fix.section || item.config?.masterKey || item.folder
+            ops.push({ type: 'addConfigDefaults', section, keys: fix.keys })
+            mustHave.push(section)
+            added += fix.keys.length
+            details.push({ plugin: item.folder, section, keys: fix.keys.map(k => k.key) })
+        }
+        if (!ops.length) return { ok: true, added: 0, plugins: 0 }
+        const cfg = readConfigModel()
+        if (!cfg) throw Error('config.yaml not found')
+        const planned = planConfigOps(cfg.doc, ops)
+        const problem = validateConfig(planned.text, { mustHave })
+        if (problem) throw Error('Config validation failed: ' + problem)
+        if (params?.dryRun) return { ok: true, added, plugins: details.length, details, dryRun: true }
+        const bak = writeConfigText(planned.text)
+        return { ok: true, added, plugins: details.length, backup: bak, details }
     }
 
     async function restAbortJob(params, ctx) {
@@ -3227,6 +3357,7 @@ exports.init = async api => {
         middleware,
         customRest: {
             pluginsRepair_scan: restScan,
+            pluginsRepair_fillDefaults: restFillDefaults,
             pluginsRepair_abortJob: restAbortJob,
             pluginsRepair_job: restJob,
             pluginsRepair_apply: restApply,
