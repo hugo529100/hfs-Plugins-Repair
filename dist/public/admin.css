@@ -656,6 +656,7 @@ body.repair-fullscreen-active { overflow: hidden !important; }
 #repair-panel .repair-card.sev-unhealthy { border-left-color: var(--rp-bad); }
 #repair-panel .repair-card.sev-need-fix { border-left-color: var(--rp-warn); }
 #repair-panel .repair-card.sev-attention { border-left-color: var(--rp-info); }
+#repair-panel .repair-card.sev-update { border-left-color: var(--rp-accent); }
 #repair-panel .repair-card.sev-suspect { border-left-color: #9c7bff; }
 #repair-panel .repair-card.sev-healthy { border-left-color: var(--rp-ok); }
 #repair-panel .repair-card.ignored { opacity: .72; }
@@ -711,6 +712,7 @@ body.repair-fullscreen-active { overflow: hidden !important; }
 #repair-panel .repair-sev.sev-unhealthy { color: var(--rp-bad); }
 #repair-panel .repair-sev.sev-need-fix { color: var(--rp-warn); }
 #repair-panel .repair-sev.sev-attention { color: var(--rp-info); }
+#repair-panel .repair-sev.sev-update { color: var(--rp-accent); }
 #repair-panel .repair-sev.sev-suspect { color: #9c7bff; }
 #repair-panel .repair-sev.sev-healthy { color: var(--rp-ok); }
 

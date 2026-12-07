@@ -21,6 +21,7 @@
         unhealthy: 'Unhealthy',
         suspect: 'Suspect',
         attention: 'Attention',
+        update: 'Update',
     }
     const TAG_LABEL = {
         'repo-owner-alias': 'Repo owner alias',
@@ -1891,13 +1892,14 @@
         const all = allItems()
         const ignored = it => (state.decisions[it.id] || it.decision) === 'ignore'
         const notPub = it => it.tags?.includes('not-published')
+        const updateOnly = it => it.severity === 'update'
         const orphans = [...(state.report.orphans?.config || []), ...(state.report.orphans?.enable || []), ...(state.report.orphans?.keys || [])]
-        if (k === 'all') return items.filter(i => !ignored(i) && !notPub(i)).length
+        if (k === 'all') return items.filter(i => !ignored(i) && !notPub(i) && !updateOnly(i)).length
         if (k === 'orphans') return orphans.filter(i => !ignored(i)).length
         if (k === 'ignored') return all.filter(i => ignored(i)).length
         if (k === 'not-found') return items.filter(i => !ignored(i) && (i.tags?.includes('online-not-found') || notPub(i))).length
         if (k === 'update') return items.filter(i => !ignored(i) && !notPub(i) && i.tags?.includes('update-available')).length
-        return items.filter(i => !ignored(i) && !notPub(i) && i.severity === k).length
+        return items.filter(i => !ignored(i) && !notPub(i) && !updateOnly(i) && i.severity === k).length
     }
 
     function visibleItems() {
@@ -1906,13 +1908,14 @@
         const all = allItems()
         const ignored = it => (state.decisions[it.id] || it.decision) === 'ignore'
         const notPub = it => it.tags?.includes('not-published')
+        const updateOnly = it => it.severity === 'update'
         const orphans = [...(state.report.orphans?.config || []), ...(state.report.orphans?.enable || []), ...(state.report.orphans?.keys || [])]
         if (state.filter === 'orphans') return orphans.filter(i => !ignored(i))
         if (state.filter === 'ignored') return all.filter(i => ignored(i))
         if (state.filter === 'not-found') return items.filter(i => !ignored(i) && (i.tags?.includes('online-not-found') || notPub(i)))
         if (state.filter === 'update') return items.filter(i => !ignored(i) && !notPub(i) && i.tags?.includes('update-available'))
-        if (state.filter === 'all') return items.filter(i => !ignored(i) && !notPub(i))
-        return items.filter(i => !ignored(i) && !notPub(i) && i.severity === state.filter)
+        if (state.filter === 'all') return items.filter(i => !ignored(i) && !notPub(i) && !updateOnly(i))
+        return items.filter(i => !ignored(i) && !notPub(i) && !updateOnly(i) && i.severity === state.filter)
     }
 
     function chip(label, cls) {
@@ -2003,9 +2006,10 @@
   <div class="repair-card-foot">
     ${notPublished
       ? `<div class="repair-decide">
+      <button class="repair-decide-btn ${decision === 'ignore' ? 'on-ignore' : ''}" data-decision="ignore" data-id="${esc(it.id)}">${decision === 'ignore' ? 'Undo ignore' : 'Ignore'}</button>
       <button class="repair-decide-btn ${decision === 'delete' ? 'on-delete' : ''}" data-decision="delete" data-id="${esc(it.id)}">Delete</button>
     </div>
-    <div class="repair-card-hint">Unpublished plugin — no fix, delete only</div>`
+    <div class="repair-card-hint">Unpublished plugin — Ignore or delete</div>`
       : `<div class="repair-decide">
       <button class="repair-decide-btn ${decision === 'fix' && picked ? 'on-fix' : ''}" data-decision="fix" data-id="${esc(it.id)}" ${decision === 'ignore' || normalFixes.length ? '' : 'disabled'}>${decision === 'ignore' ? 'Undo ignore' : normalFixes.some(f => f.reinstall) ? 'Reinstall' : normalFixes.some(f => f.type === 'update') ? 'Update' : `Fix${normalFixes.length ? ` (${normalFixes.length})` : ''}`}</button>
       ${forceFix ? `<button class="repair-decide-btn ${forceSelected ? 'on-force' : ''}" data-force-online="${esc(it.id)}" title="Replace local v${esc(it.version ?? '?')} with online v${esc(it.online?.version ?? '?')} after a backup">Use online</button>` : ''}

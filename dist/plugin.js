@@ -23,7 +23,7 @@
 
 
 exports.repo = "hugo529100/hfs-Plugins-Repair"
-exports.version = 2.69
+exports.version = 2.71
 exports.apiRequired = 12.7
 exports.description = 'Analyze and repair the installed plugin library: three-way check between online catalog, plugin folders and config.yaml, seamless config migration, safe folder renames, plugin.js repo fixes and trash-based deletion.'
 exports.preview = []
@@ -568,9 +568,9 @@ exports.init = async api => {
         autoBackupDay = day
         try {
             const bak = createConfigBackup()
-            api.log('[repair] automatic config backup:', bak)
+            logDebug('[repair] automatic config backup:', bak)
         } catch (e) {
-            api.log('[repair] automatic config backup failed:', e.message)
+            logDebug('[repair] automatic config backup failed:', e.message)
         }
     }
 
@@ -1682,8 +1682,14 @@ exports.init = async api => {
         return item
     }
 
+    function isUpdateOnly(item) {
+        if (!item.tags?.includes('update-available')) return false
+        return (item.fixes || []).every(f => f.type === 'update')
+    }
+
     function computeSeverity(item) {
         if (item.tags.includes('no-plugin-js') || item.tags.includes('broken-plugin-js') || item.tags.includes('target-conflict')) return 'unhealthy'
+        if (isUpdateOnly(item)) return 'update'
         if (item.tags.includes('online-ambiguous')) return 'suspect'
         if (item.tags.includes('settings-conflict')) return 'suspect'
         if (item.fixes.some(f => f.type === 'config')) return 'need-fix'
