@@ -629,6 +629,9 @@
     <div>
       <div class="repair-name">Plugin Repair <span>PLUGINS REPAIR</span></div>
       <div class="repair-sub">Online catalog × plugin folders × config.yaml</div>
+      <label class="repair-startup-toggle" title="Retry enabled plugins that failed with missing dependencies after an HFS restart">
+        <input type="checkbox" id="repair-startup-repair"> Startup repair
+      </label>
     </div>
   </div>
   <div class="repair-actions">
@@ -704,6 +707,28 @@
 </div>`
     }
 
+    async function loadStartupRepair() {
+        const el = $('#repair-startup-repair')
+        if (!el) return
+        try {
+            const r = await rest('pluginsRepair_startupRepair', {}, { timeout: 15000 })
+            el.checked = !!r.enabled
+        } catch {}
+    }
+
+    async function setStartupRepair(enabled) {
+        const el = $('#repair-startup-repair')
+        try {
+            const r = await rest('pluginsRepair_startupRepair', { enabled }, { timeout: 15000 })
+            if (el) el.checked = !!r.enabled
+            toast(`Startup repair ${r.enabled ? 'enabled' : 'disabled'}`, 'ok')
+            pushLocal('info', `Startup dependency repair ${r.enabled ? 'enabled' : 'disabled'}${r.enabled ? ' · applies on the next HFS restart' : ''}`)
+        } catch (e) {
+            if (el) el.checked = !enabled
+            toast('Could not update startup repair: ' + e.message, 'error')
+        }
+    }
+
     function bindPanel(panel) {
         panel.addEventListener('click', ev => {
             const btn = ev.target.closest('[data-act]')
@@ -760,6 +785,10 @@
                 return
             }
         })
+        panel.addEventListener('change', ev => {
+            if (ev.target.id === 'repair-startup-repair') setStartupRepair(ev.target.checked)
+        })
+        loadStartupRepair()
         panel.addEventListener('dragstart', ev => {
             if (state.orderSaving) return
             const row = ev.target.closest('.repair-order-item')

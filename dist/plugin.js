@@ -23,7 +23,7 @@
 
 
 exports.repo = "hugo529100/hfs-Plugins-Repair"
-exports.version = 2.71
+exports.version = 2.74
 exports.apiRequired = 12.7
 exports.description = 'Analyze and repair the installed plugin library: three-way check between online catalog, plugin folders and config.yaml, seamless config migration, safe folder renames, plugin.js repo fixes and trash-based deletion.'
 exports.preview = []
@@ -33,6 +33,11 @@ exports.config = {
     deepOnlineByDefault: {
         type: 'boolean', defaultValue: false, label: 'Deep online check by default',
         helperText: 'Verify every repository against GitHub (repo exists + latest plugin.js version) instead of relying on the Plugins-Optimizer catalog mirror only. Slower and needs network access.',
+        xs: 12,
+    },
+    startupRepair: {
+        type: 'boolean', defaultValue: false, label: 'Startup dependency repair',
+        helperText: 'When enabled, after an HFS restart, retry enabled plugins that failed with missing dependencies. Disabled by default.',
         xs: 12,
     },
     backupTime: {
@@ -1274,6 +1279,7 @@ exports.init = async api => {
             backupLimit: Math.min(500, Math.max(5, Number(api.getConfig('backupLimit')) || 30)),
             ignoreFolders: readString('ignoreFolders', 'Backup,PATCH'),
             ignorePlugins: readString('ignorePlugins'),
+            startupRepair: startupRepairEnabled(),
             debug: api.getConfig('debug') === true || api.getConfig('debug') === 'true' || api.getConfig('debug') === 1,
         }
     }
@@ -3071,6 +3077,19 @@ exports.init = async api => {
         return { ok: true, settings: pluginSettings(), backups: backupStats() }
     }
 
+    const startupRepairEnabled = () => {
+        try {
+            const v = api.getConfig('startupRepair')
+            return v === true || v === 'true' || v === 1 || v === '1'
+        } catch { return false }
+    }
+
+    async function restStartupRepair(params, ctx) {
+        assertAdmin(ctx)
+        if (typeof params?.enabled === 'boolean') api.setConfig('startupRepair', params.enabled)
+        return { ok: true, enabled: startupRepairEnabled() }
+    }
+
     async function restBackupNow(params, ctx) {
         assertAdmin(ctx)
         const bak = createConfigBackup()
@@ -3247,6 +3266,16 @@ exports.init = async api => {
         if (!mgr?.isPluginRunning || !mgr?.getPluginInfo) return
         const sleep = ms => new Promise(r => setTimeout(r, ms))
         const enabled = () => liveEnableList()
+        const failedNow = () => {
+            try {
+                const inactive = mgr.getInactivePlugins?.() || []
+                return new Set(inactive
+                    .filter(p => enabled().includes(p.id) && /missing dependencies/i.test(String(p.error || '')))
+                    .map(p => p.id))
+            } catch { return null }
+        }
+        const failed = failedNow()
+        if (failed && !failed.size) return
         const findRepo = repo => {
             try { return mgr.findPluginByRepo(repo) } catch { return null }
         }
@@ -3321,8 +3350,9 @@ exports.init = async api => {
             return mgr.isPluginRunning(id)
         }
 
-        for (const id of enabled()) {
+        for (const id of (failed || enabled())) {
             if (id === PLUGIN_ID) continue
+            if (failed && !failed.has(id)) continue
             const info = getInfo(id)
             if (!info || mgr.isPluginRunning(id)) continue
             if (!/missing dependencies/i.test(String(info.error || ''))) continue
@@ -3353,11 +3383,15 @@ exports.init = async api => {
         }
     }
 
-    const retryDependencyTimers = [6000, 15000, 30000].map(ms => {
-        const t = setTimeout(retryDependencyFailures, ms)
-        t.unref?.()
-        return t
-    })
+    const startupRetryFlag = '__pluginsRepairStartupDependencyRetryDone'
+    let retryDependencyTimer = null
+    if (!globalThis[startupRetryFlag] && startupRepairEnabled()) {
+        globalThis[startupRetryFlag] = true
+        retryDependencyTimer = setTimeout(() => {
+            retryDependencyFailures().catch(e => logDebug('[repair] startup dependency retry failed', e))
+        }, 10000)
+        retryDependencyTimer.unref?.()
+    }
 
     return {
         middleware,
@@ -3373,6 +3407,7 @@ exports.init = async api => {
             pluginsRepair_prelude: restPrelude,
             pluginsRepair_settings: restSettings,
             pluginsRepair_saveSettings: restSaveSettings,
+            pluginsRepair_startupRepair: restStartupRepair,
             pluginsRepair_loadOrder: restLoadOrder,
             pluginsRepair_saveLoadOrder: restSaveLoadOrder,
             pluginsRepair_backupNow: restBackupNow,
@@ -3384,7 +3419,11 @@ exports.init = async api => {
             jobs.clear()
             try { clearInterval(autoBackupTimer) } catch {}
             try { clearTimeout(autoBackupKick) } catch {}
-            for (const t of retryDependencyTimers) { try { clearTimeout(t) } catch {} }
+            if (retryDependencyTimer) {
+                try { clearTimeout(retryDependencyTimer) } catch {}
+                globalThis[startupRetryFlag] = false
+                retryDependencyTimer = null
+            }
         },
     }
 }

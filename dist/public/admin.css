@@ -154,6 +154,24 @@ body.repair-fullscreen-active { overflow: hidden !important; }
     color: var(--rp-muted);
 }
 
+#repair-panel .repair-startup-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 5px;
+    font-size: 10.5px;
+    color: var(--rp-muted);
+    cursor: pointer;
+    user-select: none;
+}
+#repair-panel .repair-startup-toggle input {
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    accent-color: var(--rp-accent);
+    cursor: pointer;
+}
+
 #repair-panel .repair-actions {
     display: flex;
     flex-wrap: wrap;
