@@ -23,7 +23,7 @@
 
 
 exports.repo = "hugo529100/hfs-Plugins-Repair"
-exports.version = 2.74
+exports.version = 2.86
 exports.apiRequired = 12.7
 exports.description = 'Analyze and repair the installed plugin library: three-way check between online catalog, plugin folders and config.yaml, seamless config migration, safe folder renames, plugin.js repo fixes and trash-based deletion.'
 exports.preview = []
@@ -3087,6 +3087,11 @@ exports.init = async api => {
     async function restStartupRepair(params, ctx) {
         assertAdmin(ctx)
         if (typeof params?.enabled === 'boolean') api.setConfig('startupRepair', params.enabled)
+        if (params?.enabled === false && retryDependencyTimer) {
+            try { clearTimeout(retryDependencyTimer) } catch {}
+            retryDependencyTimer = null
+            globalThis[startupRetryFlag] = false
+        }
         return { ok: true, enabled: startupRepairEnabled() }
     }
 
@@ -3261,6 +3266,7 @@ exports.init = async api => {
     autoBackupKick.unref?.()
 
     async function retryDependencyFailures() {
+        if (!startupRepairEnabled()) return
         let mgr
         try { mgr = api.require('./plugins') } catch { return }
         if (!mgr?.isPluginRunning || !mgr?.getPluginInfo) return
